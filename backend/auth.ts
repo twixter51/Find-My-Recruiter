@@ -3,6 +3,19 @@ import { PostingError } from "./posting-page";
 
 const cookieName = "fmr_session";
 
+export function captchaFields(value: unknown) {
+  if (!process.env.HCAPTCHA_SITE_KEY) {
+    return {};
+  }
+
+  if (typeof value !== "string" || !value || value.length > 10000) {
+    throw new PostingError("Complete the verification challenge before continuing.", 400);
+  }
+
+  // Supabase validates the token using its configured CAPTCHA secret.
+  return { gotrue_meta_security: { captcha_token: value } };
+}
+
 function config() {
   const url = process.env.SUPABASE_URL;
   const key = process.env.SUPABASE_PUBLISHABLE_KEY;
@@ -15,7 +28,7 @@ function config() {
 }
 
 // Passwords go directly to Supabase Auth; our database never stores them.
-export async function authRequest(route: string, body?: unknown, token?: string) {
+export async function authRequest(route: string, body?: unknown, token?: string, methodOverride?: "PUT") {
   const settings = config();
   const headers: Record<string, string> = {
     apikey: settings.key,
@@ -30,6 +43,10 @@ export async function authRequest(route: string, body?: unknown, token?: string)
 
   if (body !== undefined) {
     method = "POST";
+  }
+
+  if (methodOverride) {
+    method = methodOverride;
   }
 
   let response: globalThis.Response;
@@ -50,6 +67,10 @@ export async function authRequest(route: string, body?: unknown, token?: string)
     const failure = await response.json().catch(() => ({}));
     const code = failure.error_code || failure.code;
 
+    if (code === "captcha_failed") {
+      throw new PostingError("Verification failed. Complete a new challenge and try again.", 400);
+    }
+
     // Map known errors instead of exposing raw provider messages or credentials.
     if (code === "over_email_send_rate_limit") {
       throw new PostingError("Email sending limit reached. Please wait before trying again.", 429);
@@ -61,6 +82,14 @@ export async function authRequest(route: string, body?: unknown, token?: string)
 
     if (code === "weak_password") {
       throw new PostingError("Choose a stronger password that meets the account password requirements.", 400);
+    }
+
+    if (code === "otp_expired" || code === "otp_disabled") {
+      throw new PostingError("That reset code is invalid or expired. Request a new code.", 400);
+    }
+
+    if (code === "same_password") {
+      throw new PostingError("Choose a password different from your current password. Request a new reset code before trying again.", 400);
     }
 
     if (code === "email_address_not_authorized") {

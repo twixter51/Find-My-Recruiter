@@ -1,7 +1,8 @@
-import { authRequest, credentials, setSession, clearSession, requireUser, sameOrigin, throttle } from "./auth";
+import { authRequest, credentials, setSession, clearSession, requireUser, sameOrigin, throttle, captchaFields } from "./auth";
 import { creditRpc, paidSearch, hasUnlimitedCredits } from "./credits";
 import express from "express";
-import { accountLimit, reserveUsage, getGlobalUsage } from "./usage-limits";
+import { requestPasswordReset, resetPassword } from "./password-reset";
+import { accountLimit, reserveUsage, getGlobalUsage, ipLimit } from "./usage-limits";
 import path from "node:path";
 import type { ErrorRequestHandler } from "express";
 import { readPostingPage, PostingError } from "./posting-page";
@@ -13,12 +14,25 @@ import { normalizeRecruiterSearch, searchRecruiters, searchOfferPosts } from "./
 
 const envFile = path.join(__dirname, "../env_var.env");
 
-if (existsSync(envFile)) {
+if (process.env.NODE_ENV !== "test" && existsSync(envFile)) {
   loadEnvFile(envFile);
 }
 
-const app = express();
+export const app = express();
 const port = Number(process.env.PORT || 3000);
+
+// Only trust explicitly configured proxy networks, never arbitrary forwarded IPs.
+const proxyNetworks = process.env.TRUSTED_PROXY_CIDRS?.split(",").map((value) => value.trim()).filter(Boolean);
+if (proxyNetworks?.length) {
+  app.set("trust proxy", proxyNetworks);
+}
+
+if (process.env.NODE_ENV === "production") {
+  const origin = new URL(process.env.APP_ORIGIN || "");
+  if (origin.protocol !== "https:" || origin.origin !== process.env.APP_ORIGIN) {
+    throw new Error("APP_ORIGIN must be an exact HTTPS origin in production.");
+  }
+}
 
 // Do not allow other sites to frame the app or receive job URLs as referrers.
 app.disable("x-powered-by");
@@ -26,6 +40,11 @@ app.use((_req, res, next) => {
   res.setHeader("X-Content-Type-Options", "nosniff");
   res.setHeader("X-Frame-Options", "DENY");
   res.setHeader("Referrer-Policy", "no-referrer");
+  res.setHeader("Content-Security-Policy", "default-src 'self'; script-src 'self' https://hcaptcha.com https://*.hcaptcha.com; style-src 'self' https://fonts.googleapis.com https://hcaptcha.com https://*.hcaptcha.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data:; connect-src 'self' https://hcaptcha.com https://*.hcaptcha.com; frame-src https://hcaptcha.com https://*.hcaptcha.com; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; object-src 'none'");
+  res.setHeader("Permissions-Policy", "camera=(), microphone=(), geolocation=()");
+  if (process.env.NODE_ENV === "production") {
+    res.setHeader("Strict-Transport-Security", "max-age=31536000");
+  }
   next();
 });
 
@@ -42,11 +61,24 @@ app.use("/api", (_req, res, next) => {
   next();
 });
 
+// Database-backed IP counters cover writes across restarts and instances.
+app.use("/api", (req, res, next) => {
+  if (req.method === "POST" && req.path !== "/auth/logout") {
+    return ipLimit(req, res, next);
+  }
+  next();
+});
+
+app.get("/api/auth/config", (_req, res) => {
+  res.json({ captchaSiteKey: process.env.HCAPTCHA_SITE_KEY || "" });
+});
+
 app.post("/api/auth/signup", throttle, async (req, res) => {
   const input = credentials(req.body);
+  const security = captchaFields(req.body?.captchaToken);
   // Bound email sends through this app, even across restarts or many IPs.
   await reserveUsage("signup:daily", 100, 86400);
-  const session = await authRequest("signup", input);
+  const session = await authRequest("signup", { ...input, ...security });
 
   // With confirmation disabled, Supabase returns a confirmed session immediately.
   // Keep the token in an HttpOnly cookie, never in the browser response body.
@@ -64,7 +96,10 @@ app.get("/api/usage", throttle, async (_req, res) => {
 });
 
 app.post("/api/auth/login", throttle, async (req, res) => {
-  const session = await authRequest("token?grant_type=password", credentials(req.body));
+  const session = await authRequest("token?grant_type=password", {
+    ...credentials(req.body),
+    ...captchaFields(req.body?.captchaToken),
+  });
 
   if (!session.access_token || !session.user?.email_confirmed_at) {
     throw new PostingError("Confirm your email before logging in.", 403);
@@ -77,6 +112,17 @@ app.post("/api/auth/login", throttle, async (req, res) => {
 app.post("/api/auth/logout", (_req, res) => {
   clearSession(res);
   res.json({ ok: true });
+});
+
+app.post("/api/auth/forgot-password", throttle, async (req, res) => {
+  await requestPasswordReset(req.body?.email, req.body?.captchaToken);
+  res.json({ message: "If an account exists for that email, a reset code will arrive shortly. Check your spam folder too." });
+});
+
+app.post("/api/auth/reset-password", throttle, async (req, res) => {
+  await resetPassword(req.body);
+  clearSession(res);
+  res.json({ message: "Password updated. Log in with your new password." });
 });
 
 app.get("/api/auth/me", throttle, requireUser, async (_req, res) => {
@@ -170,6 +216,8 @@ const handleError: ErrorRequestHandler = (error, _req, res, _next) => {
 
 app.use(handleError);
 
-app.listen(port, "0.0.0.0", () => {
-  console.log(`Find My Rec is running at http://localhost:${port}`);
-});
+if (require.main === module) {
+  app.listen(port, "0.0.0.0", () => {
+    console.log(`Find My Rec is running at http://localhost:${port}`);
+  });
+}

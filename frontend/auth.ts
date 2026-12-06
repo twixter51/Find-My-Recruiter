@@ -28,7 +28,13 @@ function initializeAuth(): void {
     }
   }
 
-  let signup = true;
+  const forgotPassword = document.querySelector<HTMLAnchorElement>("#forgot-password");
+
+  if (jobUrl && forgotPassword) {
+    forgotPassword.href = `reset-password.html?${new URLSearchParams({ jobUrl })}`;
+  }
+
+  let signup = new URLSearchParams(location.search).get("mode") !== "login";
   const showMode = (): void => {
     if (signup) {
       heading.textContent = "Create your account";
@@ -42,6 +48,8 @@ function initializeAuth(): void {
       password.autocomplete = "current-password";
     }
   };
+
+  showMode();
 
   toggle.addEventListener("click", () => {
     signup = !signup;
@@ -75,7 +83,7 @@ function initializeAuth(): void {
       const response = await fetch(endpoint, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ email: email.value.trim(), password: password.value }),
+        body: JSON.stringify({ email: email.value.trim(), password: password.value, captchaToken: await captchaToken() }),
       });
       const data = await response.json();
 
@@ -109,6 +117,7 @@ function initializeAuth(): void {
         message.textContent = error.message;
       }
     } finally {
+      resetCaptcha();
       button.disabled = false;
       toggle.disabled = false;
     }

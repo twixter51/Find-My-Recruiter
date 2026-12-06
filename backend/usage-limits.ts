@@ -1,6 +1,19 @@
 import type { Request, Response, NextFunction } from "express";
 import { creditRpc } from "./credits";
 import { PostingError } from "./posting-page";
+import { createHmac } from "node:crypto";
+
+export async function ipLimit(req: Request, _res: Response, next: NextFunction): Promise<void> {
+  const secret = process.env.SUPABASE_SECRET_KEY;
+  if (!secret) {
+    throw new PostingError("Usage protection is not configured.", 503);
+  }
+
+  // req.ip uses only the socket or explicitly trusted proxy networks.
+  const identity = createHmac("sha256", secret).update(req.ip || "unknown").digest("hex");
+  await reserveUsage(`ip:${identity}`, 60, 60);
+  next();
+}
 
 // Reserve before doing work. Failed attempts also count toward abuse limits.
 export async function reserveUsage(bucket: string, limit: number, seconds: number): Promise<void> {
