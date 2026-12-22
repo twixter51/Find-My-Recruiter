@@ -7,8 +7,8 @@ Student MVP built with HTML, CSS, TypeScript, Express, Supabase and Serper. Past
 ## Demo flow
 
 1. Paste a job URL or choose a sample.
-2. Sign up or log in. Logged-out previews are placeholder shapes, not fabricated contacts.
-3. If confirmation is enabled, confirm your email, then return to the original tab to log in. Check spam if needed.
+2. Select **Continue with Google**.
+3. Choose your Google account. Use the same verified email as your previous account to keep your wallet.
 4. The pending job resumes and automatically runs **one recruiter search, costing one credit**.
 5. Additional recruiter pages and offer-post batches each cost one credit, including cached and empty successful results.
 
@@ -41,36 +41,17 @@ Apply the local SQL files in order: `database/schema.sql`, `database/auth-credit
 
 Edit `.ts` source, not `dist/*.js`. Restart after backend/environment changes. Reload after HTML/CSS changes. GitHub Actions builds, tests and checks high-severity production advisories on pushes and pull requests.
 
-## Password reset
+## Google sign-in
 
-Select **Forgot password?** on the authentication page. Enter your email, then enter the emailed one-time code and your new password twice. After success, log in again. The pending job URL is preserved.
+Configure this before deploying the Google-only app. Follow the [Supabase Google guide](https://supabase.com/docs/guides/auth/social-sign-in/auth-google).
 
-**Required dashboard change:** in Supabase Authentication email templates, replace the **Reset Password** template with:
+1. In Google Cloud, configure Google Auth Platform branding and audience. Create a Web application OAuth client. Use the Supabase Google provider's callback URL as the authorized redirect URI, typically `https://<project-ref>.supabase.co/auth/v1/callback`. Add test users if the app is in testing.
+2. In Supabase Authentication, enable Google with that client ID and secret. Keep new sign-ups enabled. Store the Google secret only in Supabase.
+3. Under URL Configuration, set Site URL to the deployed app origin. Allow the exact redirect URL `https://find-my-recruiter.onrender.com/api/auth/callback` and, for local testing, `http://localhost:3000/api/auth/callback`. Set `APP_ORIGIN` to the matching origin without a path or trailing slash in each environment.
+4. Test Google sign-in on a staging or local build. For an existing verified account, check that [automatic identity linking](https://supabase.com/docs/guides/auth/auth-identity-linking) keeps its Supabase user ID and credits. Arrange migration for users without a matching Google email before switching. The app rejects email-only sessions.
+5. At cutover, disable Email and other unused providers in Supabase to close direct password access. Google sign-in needs no Brevo SMTP, recovery template or app CAPTCHA key. Check other email workflows before retiring SMTP.
 
-```html
-<h2>Reset your Find My Rec password</h2>
-<p>Enter this one-time code on the password reset page:</p>
-<p><strong>{{ .Token }}</strong></p>
-<p>Use the latest code. Never share it with anyone.</p>
-<p>If you did not request this, ignore this email.</p>
-```
-
-Keep the signup-confirmation template separate. Recovery expects a numeric code, not the default recovery link. Supabase verifies the code as `recovery`; only the resulting server-held session authorizes the password update. No tokens or passwords are stored in browser localStorage. Supabase controls expiry and single use. If verification consumes a code but the update fails, request a new code.
-
-Email requests use a generic success response to avoid revealing whether an account exists. Limits: 3 sends/address/hour, 100 sends globally/day, 5 verification attempts/address/15 minutes, and 500 verification attempts globally/day. Failures count. Existing access tokens can remain valid until expiry; app session cookies last at most an hour. Password reset does not promise immediate revocation of every previously issued JWT.
-
-## SMTP and CAPTCHA
-
-SMTP credentials belong in Supabase, not this app. Keep Confirm email enabled for public use. Verify the Brevo sender and actual inbox delivery. An authenticated sender domain improves deliverability. Brevo IP restrictions must allow Supabase's SMTP traffic.
-
-Optional hCaptcha support is implemented for signup, login and reset-email requests:
-
-1. Create an hCaptcha site with your app's hostnames.
-2. Enable hCaptcha in Supabase Auth's CAPTCHA settings and add its secret there.
-3. Set the matching public `HCAPTCHA_SITE_KEY` in Render/local environment and restart.
-4. Configure both sides together and test on the deployed hostname.
-
-The backend forwards the challenge token to Supabase for verification. Without a configured site key, the widget is disabled. CAPTCHA reduces bots; it does not prove that one person owns only one email. The shared provider budget still bounds spending across accounts.
+The server exchanges the OAuth code using PKCE. The temporary HttpOnly verifier expires after ten minutes. The HttpOnly session lasts up to one hour. The pending posting stays in the original tab during sign-in.
 
 ## Usage, privacy and retention
 
@@ -98,13 +79,12 @@ Recruiter searches support 15 pages. Thank-you phrases live in `backend/offer-ph
 | --- | --- |
 | Routes, headers, configuration | `backend/server.ts` |
 | Supabase Auth, cookies, origin checks | `backend/auth.ts` |
-| Recovery email and password update | `backend/password-reset.ts` |
 | Wallet authorization and retries | `backend/credits.ts` |
 | Persistent limits and global count | `backend/usage-limits.ts` |
 | URL validation and public-IP fetching | `backend/posting-page.ts` |
 | Generic job parsing | `backend/job-parser.ts` |
 | Search, phrases, contact heuristics | `backend/serper.ts`, `offer-phrases.ts`, `offer-contacts.ts` |
-| Forms, results, CAPTCHA, styling | `frontend/*.html`, matching `.ts`, `styles.css` |
+| Forms, results, styling | `frontend/*.html`, matching `.ts`, `styles.css` |
 | Regression tests and CI | `tests/`, `.github/workflows/ci.yml` |
 
 ## API
@@ -113,10 +93,10 @@ Writes require the configured Origin and uncompressed JSON. Searches require a v
 
 | Method / route | Purpose |
 | --- | --- |
-| POST `/api/auth/signup`, `/api/auth/login`, `/api/auth/logout` | Account/session flow. |
-| GET `/api/auth/me`, `/api/auth/config` | Balance and public CAPTCHA configuration. |
-| POST `/api/auth/forgot-password` | Request recovery code. |
-| POST `/api/auth/reset-password` | Verify code and update password. |
+| POST `/api/auth/google` | Start Google sign-in. |
+| GET `/api/auth/callback` | Exchange the authorization code for a session. |
+| GET `/api/auth/me` | Account and balance. |
+| POST `/api/auth/logout` | Clear the session cookie. |
 | POST `/api/search` | Parse job URL; no account-credit deduction yet. |
 | POST `/api/recruiters`, `/api/offer-posts` | Credit-backed search with UUID request ID. |
 | GET `/api/usage` | Global aggregate count only. |
@@ -124,11 +104,10 @@ Writes require the configured Origin and uncompressed JSON. Searches require a v
 ## Presentation and deployment checklist
 
 - Configure environment variables in Render. Set `NODE_ENV=production` and `APP_ORIGIN=https://find-my-recruiter.onrender.com` without a trailing slash. Production rejects invalid origins. Express binds `0.0.0.0` using the host's `PORT`.
-- Apply pending migrations and the reset-email template. New recovery/IP guards reuse the existing `reserve_usage` function; no extra table migration is needed when it is already installed.
-- Keep email confirmation enabled. Test SMTP, spam handling and CAPTCHA configuration before broad promotion.
+- Apply pending migrations and configure Google sign-in as described above.
 - Rotate/revoke all previously exposed credentials in provider dashboards, replace local/Render values and restart. Code changes cannot revoke provider credentials.
-- Push, check CI, deploy, then test normal-account signup, email confirmation, login and one job search. Expect 2 of 3 credits left and the same balance in a second browser.
-- Test actual reset email arrival, invalid code rejection, successful reset, and login with the new password. Automated tests do not send emails or spend Serper credits.
+- Push, check CI, deploy, then test Google sign-up, logout, returning sign-in and one job search. Expect 2 of 3 credits left and the same balance in a second browser.
+- Test cancellation and pending search resumption. Automated tests use mocked providers.
 - Check zero-credit blocking, mobile layout and the global usage display. Review interrupted pending charges manually.
 
 ## Roadmap and security status
@@ -139,9 +118,9 @@ Writes require the configured Origin and uncompressed JSON. Searches require a v
 | Pagination, refresh, cache display, deduplication and reset | Implemented; unique results are best-effort. |
 | Simple UI and loading states | Implemented; continue refining from feedback. |
 | Accounts, three-credit wallets and private persistence | Implemented; no public personal-history feature. |
-| Password reset | Implemented; reset-email template and live delivery test required. |
+| Google sign-in | Implemented. Requires Google and Supabase configuration. |
 | Persistent account/IP limits and spending cap | Implemented; hosting proxy networks need verification. |
-| Multi-account credit abuse | CAPTCHA integration and global cap implemented; activation and human multi-account detection remain operational work. |
+| Multi-account credit abuse | Global spending cap implemented. A person can still use multiple accounts. |
 | Database spam and retention | Request limits implemented; retention function prepared, not scheduled. |
 | History privacy | Public endpoint removed; supplied RLS restricts direct table access. Verify deployed policies. |
 | SSRF defenses | Public-IP pinning, redirect revalidation, 15-second timeout and 2 MB cap. Tests cover unsafe URL/address classes. Full hostile DNS/redirect integration testing remains. |

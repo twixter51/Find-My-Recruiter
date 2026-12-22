@@ -3,9 +3,8 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>Log in | Find My Rec</title>
+    <title>Sign in | Find My Rec</title>
     <link rel="stylesheet" href="styles.css" />
-    <script src="dist/captcha.js" defer></script>
     <script src="dist/auth.js" defer></script>
   </head>
   <body>
@@ -13,25 +12,15 @@
     <main class="auth-page">
       <section id="locked-preview" hidden>
         <h1>Your search is ready.</h1>
-        <p class="note">Sign up to find contacts for your job.</p>
+        <p class="note">Sign in to find contacts for your job.</p>
         <div class="placeholder-list" aria-hidden="true"><div></div><div></div><div></div></div>
       </section>
       <section class="search-panel">
-        <h2 id="auth-heading">Create your account</h2>
-        <p>Start with 3 search credits.</p>
+        <h2 id="auth-heading">Sign in to Find My Rec</h2>
+        <p>New accounts get 3 search credits. Returning users, choose the Google account that matches your original email.</p>
         <p id="credit-consent" class="note">Once signed in, your pending search runs automatically and uses 1 credit. Each additional results page or refresh costs 1 credit.</p>
-        <form id="auth-form">
-          <label for="email">Email</label>
-          <input id="email" type="email" autocomplete="email" maxlength="254" required />
-          <label for="password">Password</label>
-          <input id="password" type="password" autocomplete="new-password" minlength="8" maxlength="128" required />
-          <div id="captcha" hidden></div>
-          <button id="auth-submit" type="submit">Sign up</button>
-        </form>
+        <button id="auth-submit" type="button">Continue with Google</button>
         <p id="auth-message" role="status"></p>
-        <p id="spam-notice" role="status" hidden>Don't see the email? Check your spam or junk folder.</p>
-        <p><a id="forgot-password" href="reset-password.html">Forgot password?</a></p>
-        <button id="auth-switch" type="button" class="secondary-button">Already have an account? Log in</button>
       </section>
     </main>
   </body>

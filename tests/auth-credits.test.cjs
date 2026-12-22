@@ -2,7 +2,7 @@ const { test } = require("node:test");
 const assert = require("node:assert/strict");
 const { randomUUID } = require("node:crypto");
 const { paidSearch, hasUnlimitedCredits } = require("../backend/dist/credits");
-const { requireUser, sameOrigin, credentials, setSession } = require("../backend/dist/auth");
+const { requireUser, sameOrigin, setSession } = require("../backend/dist/auth");
 
 // These tests exercise the backend boundary without real credentials or API spend.
 test("only the configured owner bypasses credit storage", async () => {
@@ -24,10 +24,7 @@ test("only the configured owner bypasses credit storage", async () => {
   }
 });
 
-test("credentials and request origins are validated", () => {
-  assert.throws(() => credentials({ email: "bad", password: "12345678" }));
-  assert.throws(() => credentials({ email: "a@example.com", password: "short" }));
-  assert.equal(credentials({ email: " a@example.com ", password: "longpassword" }).email, "a@example.com");
+test("request origins are validated", () => {
   process.env.APP_ORIGIN = "https://app.example";
   assert.throws(() => sameOrigin({ method: "POST", headers: { origin: "https://evil.example" } }, {}, () => {}));
   let next = false;
@@ -36,13 +33,13 @@ test("credentials and request origins are validated", () => {
 });
 
 test("missing or unconfirmed sessions cannot authorize a search", async () => {
-  await assert.rejects(requireUser({ headers: {} }, { locals: {} }, () => {}), /Sign up/);
+  await assert.rejects(requireUser({ headers: {} }, { locals: {} }, () => {}), /Sign in/);
   process.env.SUPABASE_URL = "https://example.supabase.co";
   process.env.SUPABASE_PUBLISHABLE_KEY = "test-publishable";
   const original = global.fetch;
   global.fetch = async () => ({ ok: true, json: async () => ({ id: "user", email_confirmed_at: null }) });
   try {
-    await assert.rejects(requireUser({ headers: { cookie: "fmr_session=token" } }, { locals: {} }, () => {}), /Confirm/);
+    await assert.rejects(requireUser({ headers: { cookie: "fmr_session=token" } }, { locals: {} }, () => {}), /verified Google/);
   } finally {
     global.fetch = original;
   }

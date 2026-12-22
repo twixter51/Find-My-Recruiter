@@ -1,8 +1,7 @@
-import { authRequest, credentials, setSession, clearSession, requireUser, sameOrigin, throttle, captchaFields } from "./auth";
+import { callbackPath, startGoogle, finishGoogle, clearSession, requireUser, sameOrigin, throttle } from "./auth";
 import { creditRpc, paidSearch, hasUnlimitedCredits } from "./credits";
 import express from "express";
-import { requestPasswordReset, resetPassword } from "./password-reset";
-import { accountLimit, reserveUsage, getGlobalUsage, ipLimit } from "./usage-limits";
+import { accountLimit, getGlobalUsage, ipLimit } from "./usage-limits";
 import path from "node:path";
 import type { ErrorRequestHandler } from "express";
 import { readPostingPage, PostingError } from "./posting-page";
@@ -40,7 +39,7 @@ app.use((_req, res, next) => {
   res.setHeader("X-Content-Type-Options", "nosniff");
   res.setHeader("X-Frame-Options", "DENY");
   res.setHeader("Referrer-Policy", "no-referrer");
-  res.setHeader("Content-Security-Policy", "default-src 'self'; script-src 'self' https://hcaptcha.com https://*.hcaptcha.com; style-src 'self' https://fonts.googleapis.com https://hcaptcha.com https://*.hcaptcha.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data:; connect-src 'self' https://hcaptcha.com https://*.hcaptcha.com; frame-src https://hcaptcha.com https://*.hcaptcha.com; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; object-src 'none'");
+  res.setHeader("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data:; connect-src 'self'; frame-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; object-src 'none'");
   res.setHeader("Permissions-Policy", "camera=(), microphone=(), geolocation=()");
   if (process.env.NODE_ENV === "production") {
     res.setHeader("Strict-Transport-Security", "max-age=31536000");
@@ -69,60 +68,16 @@ app.use("/api", (req, res, next) => {
   next();
 });
 
-app.get("/api/auth/config", (_req, res) => {
-  res.json({ captchaSiteKey: process.env.HCAPTCHA_SITE_KEY || "" });
-});
-
-app.post("/api/auth/signup", throttle, async (req, res) => {
-  const input = credentials(req.body);
-  const security = captchaFields(req.body?.captchaToken);
-  // Bound email sends through this app, even across restarts or many IPs.
-  await reserveUsage("signup:daily", 100, 86400);
-  const session = await authRequest("signup", { ...input, ...security });
-
-  // With confirmation disabled, Supabase returns a confirmed session immediately.
-  // Keep the token in an HttpOnly cookie, never in the browser response body.
-  if (session.access_token && session.user?.email_confirmed_at) {
-    setSession(res, session.access_token, session.expires_in);
-    res.json({ signedIn: true });
-    return;
-  }
-
-  res.json({ message: "Check your email to confirm your account, then log in here to continue." });
-});
+app.post("/api/auth/google", throttle, startGoogle);
+app.get(callbackPath, throttle, finishGoogle);
 
 app.get("/api/usage", throttle, async (_req, res) => {
   res.json(await getGlobalUsage());
 });
 
-app.post("/api/auth/login", throttle, async (req, res) => {
-  const session = await authRequest("token?grant_type=password", {
-    ...credentials(req.body),
-    ...captchaFields(req.body?.captchaToken),
-  });
-
-  if (!session.access_token || !session.user?.email_confirmed_at) {
-    throw new PostingError("Confirm your email before logging in.", 403);
-  }
-
-  setSession(res, session.access_token, session.expires_in);
-  res.json({ ok: true });
-});
-
 app.post("/api/auth/logout", (_req, res) => {
   clearSession(res);
   res.json({ ok: true });
-});
-
-app.post("/api/auth/forgot-password", throttle, async (req, res) => {
-  await requestPasswordReset(req.body?.email, req.body?.captchaToken);
-  res.json({ message: "If an account exists for that email, a reset code will arrive shortly. Check your spam folder too." });
-});
-
-app.post("/api/auth/reset-password", throttle, async (req, res) => {
-  await resetPassword(req.body);
-  clearSession(res);
-  res.json({ message: "Password updated. Log in with your new password." });
 });
 
 app.get("/api/auth/me", throttle, requireUser, async (_req, res) => {

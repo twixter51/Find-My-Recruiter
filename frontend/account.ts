@@ -28,7 +28,7 @@ async function updateAccount(): Promise<boolean> {
 
   if (response.status === 401 || response.status === 403) {
     if (label) {
-      label.textContent = "Log in / Sign up";
+      label.textContent = "Sign in";
       label.classList.remove("credits-empty");
       label.setAttribute("href", "auth.html");
     }
