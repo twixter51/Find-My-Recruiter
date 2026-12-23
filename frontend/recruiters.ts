@@ -81,6 +81,7 @@ async function initializeRecruiterPage(): Promise<void> {
   }
 
   const parameters = new URLSearchParams(window.location.search);
+  const manual = parameters.get("manual") === "1";
   const notice = parameters.get("notice");
 
   if (notice) {
@@ -93,7 +94,9 @@ async function initializeRecruiterPage(): Promise<void> {
   const jobTitle = parameters.get("title");
   const employer = parameters.get("company");
 
-  if (jobTitle && employer) {
+  if (manual) {
+    context.textContent = "We couldn't verify the posting. Check the company name and add a specialty to narrow your search. You can edit the role under Thank-you posts.";
+  } else if (jobTitle && employer) {
     context.textContent = `${jobTitle} at ${employer}`;
   } else if (jobTitle) {
     context.textContent = jobTitle;
@@ -302,7 +305,7 @@ async function initializeRecruiterPage(): Promise<void> {
     }
   });
   // Only the explicit job flow triggers one automatic, credit-backed search.
-  if (parameters.get("auto") === "1") {
+  if (!manual && parameters.get("auto") === "1") {
     parameters.delete("auto");
     history.replaceState(null, "", `recruiters.html?${parameters}`);
     nextPage = 1;

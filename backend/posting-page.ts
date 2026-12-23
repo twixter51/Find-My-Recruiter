@@ -2,6 +2,9 @@ import { lookup } from "node:dns/promises";
 import type { LookupAddress } from "node:dns";
 import http from "node:http";
 import https from "node:https";
+import { createBrotliDecompress, createGunzip, createInflate } from "node:zlib";
+import { Transform, Writable } from "node:stream";
+import { pipeline } from "node:stream/promises";
 import ipaddr from "ipaddr.js";
 
 export class PostingError extends Error {
@@ -75,6 +78,42 @@ interface PageResponse {
   redirect?: string;
 }
 
+// Some sites compress HTML even when the reader requests identity encoding.
+export async function readHtml(response: http.IncomingMessage, signal: AbortSignal): Promise<string> {
+  const encoding = response.headers["content-encoding"]?.trim().toLowerCase() || "identity";
+  const decoder = encoding === "gzip" ? createGunzip()
+    : encoding === "br" ? createBrotliDecompress()
+    : encoding === "deflate" ? createInflate() : null;
+  if (!decoder && encoding !== "identity") {
+    response.destroy();
+    throw new PostingError("Unsupported job page compression.", 422);
+  }
+
+  // Bound both the download and decompressed data, including chunked responses.
+  const limit = 2_000_000;
+  let received = 0;
+  let decoded = 0;
+  const chunks: Buffer[] = [];
+  const tooLarge = () => new PostingError("The job page is too large to read.", 422);
+  const meter = new Transform({
+    transform(chunk, _encoding, next) {
+      received += chunk.length;
+      next(received > limit ? tooLarge() : null, chunk);
+    },
+  });
+  const sink = new Writable({
+    write(chunk, _encoding, next) {
+      decoded += chunk.length;
+      if (decoded > limit) return next(tooLarge());
+      chunks.push(chunk);
+      next();
+    },
+  });
+  if (decoder) await pipeline(response, meter, decoder, sink, { signal });
+  else await pipeline(response, meter, sink, { signal });
+  return Buffer.concat(chunks).toString("utf8");
+}
+
 async function requestPage(url: URL, signal: AbortSignal): Promise<PageResponse> {
   const address = await resolvePublicAddress(url, signal);
   const transport = url.protocol === "https:" ? https : http;
@@ -122,26 +161,7 @@ async function requestPage(url: URL, signal: AbortSignal): Promise<PageResponse>
         return;
       }
 
-      const chunks: Buffer[] = [];
-      let bytes = 0;
-
-      response.on("data", (chunk: Buffer) => {
-        bytes += chunk.length;
-
-        if (bytes > 2_000_000) {
-          response.destroy();
-          reject(new PostingError("The job page is too large to read.", 422));
-          return;
-        }
-
-        chunks.push(chunk);
-      });
-
-      response.on("end", () => {
-        resolve({ html: Buffer.concat(chunks).toString("utf8") });
-      });
-
-      response.on("error", reject);
+      readHtml(response, signal).then(html => resolve({ html }), reject);
     });
 
     request.on("error", reject);
@@ -150,6 +170,13 @@ async function requestPage(url: URL, signal: AbortSignal): Promise<PageResponse>
 
 export async function readPostingPage(value: unknown) {
   let url = validatePostingUrl(value);
+  // The application form omits job data that is on the matching public posting.
+  if (/^jobs(?:\.eu)?\.lever\.co$/.test(url.hostname) && /^\/[^/]+\/[\da-f-]{36}\/apply\/?$/i.test(url.pathname)) {
+    url.pathname = url.pathname.replace(/\/apply\/?$/, "");
+  }
+  if (/^[a-z0-9-]+\.wd\d+\.myworkdayjobs\.com$/.test(url.hostname) && /\/job\/.+\/apply\/?$/.test(url.pathname)) {
+    url.pathname = url.pathname.replace(/\/apply\/?$/, "");
+  }
   const signal = AbortSignal.timeout(15000);
 
   try {

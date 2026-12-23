@@ -1,6 +1,47 @@
 const form = document.querySelector<HTMLFormElement>("#job-form");
 const jobInput = document.querySelector<HTMLInputElement>("#job-url");
 const statusMessage = document.querySelector<HTMLParagraphElement>("#search-status");
+const manualSearch = document.querySelector<HTMLAnchorElement>("#manual-search");
+
+// Board names and job slugs are hints only. Never auto-submit them.
+function manualSearchLink(url: URL, title = "", team = ""): string {
+  const params = new URLSearchParams({ manual: "1" });
+  const tenant = url.hostname.match(/^([a-z0-9-]+)\.wd\d+\.myworkdayjobs\.com$/i);
+  const path = url.pathname.split("/").filter(Boolean);
+  let company = "";
+  let role = "";
+  if (tenant) {
+    company = tenant[1];
+    role = url.pathname.match(/\/job\/(?:[^/]+\/)?([^/]+)_[^/]+(?:\/apply)?\/?$/i)?.[1] || "";
+  } else if (/^(?:jobs(?:\.eu)?\.lever\.co|jobs\.ashbyhq\.com|jobs\.gem\.com|apply\.workable\.com|job-boards(?:\.eu)?\.greenhouse\.io)$/.test(url.hostname) && path.length >= 2) {
+    company = path[0];
+  } else if (url.hostname === "jobs.smartrecruiters.com" && path.length === 2) {
+    company = path[0];
+    role = path[1].replace(/^\d+-?/, "");
+  } else if (url.hostname.endsWith(".oraclecloud.com") && path.includes("job")) {
+    company = url.hostname.split(".")[0];
+  } else if (url.hostname === "jobs.dayforcehcm.com" && path.includes("jobs")) {
+    company = path[/^[a-z]{2}-[a-z]{2}$/i.test(path[0]) ? 1 : 0];
+  } else if (url.hostname.endsWith(".linkedin.com") && path[0] === "jobs" && path[1] === "view") {
+    const match = path[2]?.match(/^(.+)-at-(.+)-\d+$/);
+    if (match) [, role, company] = match;
+  }
+
+  function hint(slug: string): string {
+    try {
+      return decodeURIComponent(slug).replace(/[-_\s]+/g, " ").trim().slice(0, 200);
+    } catch {
+      return "";
+    }
+  }
+  const employer = hint(company);
+  if (employer) params.set("company", employer);
+  if (!title) title = hint(role);
+  if (title) params.set("title", title.slice(0, 200));
+  if (team) params.set("team", team.slice(0, 200));
+  return "recruiters.html?" + params;
+}
+
 interface JobDetails {
   title: string;
   company: string;
@@ -48,6 +89,7 @@ if (!form || !jobInput || !statusMessage) {
 // Clear old feedback when the user changes the link.
 jobInput.addEventListener("input", () => {
   inputVersion += 1;
+  if (manualSearch) manualSearch.hidden = true;
   jobInput.setCustomValidity("");
   statusMessage.textContent = "";
 });
@@ -87,6 +129,7 @@ form.addEventListener("submit", async (event) => {
   }
 
   const submittedVersion = inputVersion;
+  if (manualSearch) manualSearch.hidden = true;
 
   statusMessage.textContent = "Reading job posting...";
 
@@ -126,6 +169,12 @@ form.addEventListener("submit", async (event) => {
     }
 
     if (!response.ok) {
+      if (manualSearch && [422, 502, 504].includes(response.status)) {
+        manualSearch.href = manualSearchLink(jobUrl);
+        manualSearch.hidden = false;
+        statusMessage.textContent = (data.error || "Couldn't read this posting.") + " No credit used.";
+        return;
+      }
       throw new Error(
         data.error || "The server couldn't accept this link."
       );
@@ -135,10 +184,16 @@ form.addEventListener("submit", async (event) => {
       throw new Error("The server didn't return job details. Please try another posting.");
     }
 
+    const company = data.recruiterSearch?.company ?? data.job.company;
+    if (!company.trim() || company.length > 200 || data.job.team.length > 200) {
+      window.location.assign(manualSearchLink(jobUrl, data.job.title, data.job.team));
+      return;
+    }
+
     const parameters = new URLSearchParams({
       auto: "1",
       title: data.job.title,
-      company: data.recruiterSearch?.company ?? data.job.company,
+      company,
       team: data.recruiterSearch?.team ?? data.job.team,
     });
 
